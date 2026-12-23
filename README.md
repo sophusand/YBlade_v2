@@ -1,7 +1,7 @@
 # YBlade v5 - import wind turbine blades into Fusion 360
 
 A Fusion 360 script that builds the wind turbine rotor you designed in
-Wind Turbine Designer: the blade, split for the printer if you like, and the hub it fits.
+[Wind Turbine Designer](https://github.com/sophusand/windturbine_calculator): the blade, split for the printer if you like, and the hub it fits.
 Every choice is made there and saved in its `.json` export. Here you only press *Import*.
 
 ![Blade Import Demo](Blade%20importing.gif)
