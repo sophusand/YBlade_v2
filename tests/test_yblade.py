@@ -1,5 +1,5 @@
 """
-Tests for YBlade v3 that run without Fusion 360:
+Tests for YBlade v4 that run without Fusion 360:
 
     python3 -m unittest discover -s tests -v
 
@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -244,6 +245,10 @@ class FakeInputs:
     def addDropDownCommandInput(self, iid, name, style):
         return self._add(iid, name, None, FakeList())
 
+    def addIntegerSpinnerCommandInput(self, iid, name, low, high, step, value):
+        assert low <= value <= high
+        return self._add(iid, name, value)
+
     def addValueInput(self, iid, name, unit, vi):
         number, u = vi.stringValue.split()
         return self._add(iid, name, float(number) * {'mm': 0.1, 'cm': 1.0}[u])
@@ -354,6 +359,223 @@ class FusionBuild(unittest.TestCase):
         self.assertEqual(len(root), len(tip))
 
 
+OPTIONS = {'split': False, 'foot': False, 'rotor': False, 'cut_at': 0.0, 'pin': 0.3, 'pin_depth': 1.5,
+           'shaft': 0.84, 'screws': False, 'screw': 0.4}
+
+
+def club_blade(hub=0.06):
+    """About the club's 40 cm blade: 87 mm chord and 38 degrees at the root."""
+    rows = [{'pos': hub + 0.4 * i / 24, 'chord': 0.087 - 0.042 * i / 24, 'twist': 38 * (1 - i / 24) ** 2 + 3,
+             'points': naca4(0.04, 0.4, 0.18 - 0.08 * min(i / 12, 1))} for i in range(25)]
+    return yb.parse_json({'meta': {'name': 'club', 'num_blades': 3}, 'blade': rows})
+
+
+class PrintedParts(unittest.TestCase):
+    """Foot, hub, split and rotor, probed point by point in the bodies that
+    the fake Fusion builds."""
+
+    def build(self, blades=3, hub=0.06, **options):
+        self.design = adsk.fusion.Design()
+        comp = self.design.rootComponent
+        self.bystander = adsk.fusion.Body([], lambda x, y, z: True)      # something the user made
+        comp.bodies.append(self.bystander)
+        plan = yb.plan_blade(club_blade(hub), 0.05, 0.005, False)
+        parts = yb.plan_parts(plan, dict(OPTIONS, **options), blades)
+        yb.build_blade(self.design, comp, plan, 'club', parts=parts)
+        self.assertIs(comp.bodies[0], self.bystander)
+        self.assertTrue(self.bystander.has(0, 0, 3))                     # never cut
+        self.assertTrue(all(not s.isLightBulbOn for s in comp.sketches))
+        self.assertTrue(all(not p.isLightBulbOn for p in comp.constructionPlanes))
+        self.assertEqual(len(self.design.timeline.timelineGroups), 1)
+        return plan, parts, comp.bodies[1:]
+
+    def named(self, bodies, end):
+        return next(b for b in bodies if b.name.endswith(end) or b.name.startswith(end))
+
+    def test_nothing_asked_for_is_one_body(self):
+        _, _, bodies = self.build()
+        self.assertEqual([b.name for b in bodies], ['club'])
+
+    def test_split_with_pins(self):
+        plan, p, bodies = self.build(split=True)
+        self.assertEqual(sorted(b.name for b in bodies), ['club root part', 'club tip part'])
+        root, tip = self.named(bodies, 'root part'), self.named(bodies, 'tip part')
+        self.assertAlmostEqual(p.cut, 26.0)
+        self.assertEqual(len(p.pins), 2)
+        self.assertGreater(math.dist(*p.pins), 2.0)
+        for x, y in p.pins:
+            self.assertFalse(root.has(x, y, 26 - 1.45) or tip.has(x, y, 26 + 1.45))
+            self.assertTrue(root.has(x, y, 26 - 1.55) and tip.has(x, y, 26 + 1.55))
+            # a wall all the way round, along the whole hole
+            reach = p.pin_diameter / 2 + 0.9 * yb.PIN_WALL
+            for k in range(24):
+                a = 2 * math.pi * k / 24
+                for z, part in ((26 - 1.49, root), (26 - 0.01, root), (26 + 0.01, tip), (26 + 1.49, tip)):
+                    self.assertTrue(part.has(x + reach * math.cos(a), y + reach * math.sin(a), z))
+
+    def test_cut_where_asked(self):
+        _, p, _ = self.build(split=True, cut_at=12.0)
+        self.assertAlmostEqual(p.cut, 18.0)
+        with self.assertRaisesRegex(ValueError, 'too close'):
+            self.build(split=True, cut_at=39.0)
+
+    def test_pin_limit_in_the_message_is_true(self):
+        with self.assertRaisesRegex(ValueError, 'at most') as caught:
+            self.build(split=True, pin=1.2)
+        most = float(str(caught.exception).split('at most ')[1].split(' ')[0]) / 10
+        self.build(split=True, pin=most - 0.01)
+
+    def test_foot_fits_the_hub(self):
+        for blades in (2, 3, 4, 5):
+            _, _, bodies = self.build(blades, foot=True)
+            blade, back, front = [self.named(bodies, n) for n in ('club', 'Hub back', 'Hub front')]
+            dome = self.named(bodies, 'Hub dome')
+            self.assertEqual(len(bodies), 4)
+            steps = lambda a, b, n: [a + (b - a) * (k + 0.5) / n for k in range(n)]
+            for x in steps(-5.2, 5.2, 70):
+                for y in steps(-2.5, 2.0, 46):
+                    for z in steps(-5.2, 7, 80):
+                        self.assertLessEqual(sum(b.has(x, y, z) for b in (blade, back, front, dome)), 1, (x, y, z))
+
+    def test_hub_holds_the_blade(self):
+        _, _, bodies = self.build(5, foot=True)
+        blade, back, front = [self.named(bodies, n) for n in ('club', 'Hub back', 'Hub front')]
+        # one piece from the plate to the blade
+        for z in (3.5, 3.89, 3.91, 5.08, 5.1, 5.5, 5.99, 6.01, 7.0):
+            self.assertTrue(blade.has(0, 0, z), z)
+        for k in range(5):
+            turn = lambda x, y, z: yb._round_y(x, y, z, 2 * math.pi * k / 5)
+            for side in (-1, 1):
+                self.assertTrue(blade.has(side * 1.95, 0.5, 3.85))
+                # plastic outside the plate in both halves: it cannot be pulled out ...
+                self.assertTrue(back.has(*turn(side * 1.95, 0.5, 3.95)))
+                self.assertTrue(front.has(*turn(side * 1.95, -0.5, 3.95)))
+                # ... and beside it: it cannot turn
+                self.assertTrue(back.has(*turn(side * 2.1, 0.5, 3.6)))
+
+    def test_every_blade_size_gets_the_same_foot(self):
+        feet = []
+        for length in (0.2, 0.4, 0.6):
+            rows = [{'pos': 0.06 + length * i / 9, 'chord': length * (0.22 - 0.1 * i / 9), 'twist': 30 - 3 * i,
+                     'points': naca4(0.04, 0.4, 0.16)} for i in range(10)]
+            design = adsk.fusion.Design()
+            plan = yb.plan_blade(yb.parse_json({'blade': rows}), 0.05, 0.005, False)
+            yb.build_blade(design, design.rootComponent, plan, 'b',
+                           parts=yb.plan_parts(plan, dict(OPTIONS, foot=True), 3))
+            blade = design.rootComponent.bodies[0]
+            feet.append([blade.has(x / 10, y / 10, z / 10) for x in range(-24, 25, 3)
+                         for y in range(-18, 19, 3) for z in range(33, 51)])
+        self.assertTrue(any(feet[0]))
+        self.assertEqual(feet[0], feet[1])
+        self.assertEqual(feet[0], feet[2])
+
+    def test_tightening_squeezes_only_the_feet(self):
+        """Move the front half back, the feet half as far, until the feet are caught:
+        there must still be air between the halves, with room for a poor print."""
+        for blades in (2, 5):
+            _, _, bodies = self.build(blades, foot=True)
+            blade, back, front, dome = [self.named(bodies, n) for n in ('club', 'Hub back', 'Hub front', 'Hub dome')]
+            steps = lambda a, b, n: [a + (b - a) * (k + 0.5) / n for k in range(n)]
+            play = yb.POCKET[1] - yb.PLATE[1]
+            grid = [(x, y, z) for x in steps(-5, 5, 41) for z in steps(-5, 5.1, 43)
+                    for y in steps(-2.5, 1.9, 89)]
+            for shift in (play - 0.002, play + 0.06):
+                caught = 0
+                for x, y, z in grid:
+                    foot = blade.has(x, y - shift / 2, z)
+                    b, f, d = back.has(x, y, z), front.has(x, y - shift, z), dome.has(x, y - shift, z)
+                    self.assertFalse(b and f, (x, y, z))        # plastic never meets plastic
+                    self.assertFalse(d and f)
+                    if shift < play:
+                        self.assertFalse(foot and (b or f), (x, y, z))
+                    caught += foot and (b or f)
+                self.assertEqual(caught > 0, shift > play)
+            self.assertGreater(2 * yb.HUB_GAP - play, 0.08)
+
+    def test_the_walls_outside_the_feet_are_whole(self):
+        for blades in (2, 5):
+            _, _, bodies = self.build(blades, foot=True)
+            back, front = self.named(bodies, 'Hub back'), self.named(bodies, 'Hub front')
+            for k in range(blades):
+                for x in (-1.9, -1.0, 0.0, 1.0, 1.9):
+                    for z in range(342, 450, 2):
+                        for y in (1.57, 1.7, 1.89):
+                            at = lambda y: yb._round_y(x, y, z / 100, 2 * math.pi * k / blades)
+                            self.assertTrue(back.has(*at(y)) and front.has(*at(-y)), (x, y, z))
+
+    def test_dome_and_pillar(self):
+        _, _, bodies = self.build(3, foot=True)
+        back, dome = self.named(bodies, 'Hub back'), self.named(bodies, 'Hub dome')
+        front = -yb.HUB_HALF
+        # threads catch each other: the dome cannot be pulled straight off
+        ring = [(1.93 * math.cos(a / 9), front - 0.01 * k, 1.93 * math.sin(a / 9)) for a in range(56) for k in range(49)]
+        self.assertTrue(any(back.has(*p) for p in ring))
+        self.assertTrue(any(back.has(x, y + 0.15, z) and dome.has(x, y, z) for x, y, z in ring))
+        # room for it to move down when the hub closes
+        self.assertFalse(any(dome.has(1.0, front - k / 100, 0) for k in range(98)))
+        self.assertTrue(dome.has(0, front - 1.05, 0) and dome.has(0, front - 2.45, 0))
+        self.assertTrue(dome.has(3.5, front - 0.02, 0))         # presses above the feet
+        for k in range(yb.GRIPS):
+            a = 2 * math.pi * k / yb.GRIPS
+            self.assertFalse(dome.has(*yb._round_y(0, front - 0.1, 4.75, a)))
+            self.assertTrue(dome.has(*yb._round_y(0, front - 0.1, 4.6, a)))
+            self.assertTrue(dome.has(*yb._round_y(0, front - 0.1, 4.95, a + math.pi / yb.GRIPS)))
+
+    def test_screws_and_shaft(self):
+        for blades in (2, 3, 4, 5):
+            _, p, bodies = self.build(blades, foot=True, screws=True)
+            self.assertEqual(len(bodies), 3)                    # no dome
+            back, front = self.named(bodies, 'Hub back'), self.named(bodies, 'Hub front')
+            r0 = p.foot.screw_hole / 2
+            for k in range(blades):
+                a = math.pi * (2 * k + 1) / blades
+                for half, y in ((back, 1.9), (back, 0.1), (front, -0.1), (front, -1.85)):
+                    self.assertFalse(half.has(*yb._round_y(0, y, 4.3, a)))
+                    for j in range(12):
+                        t = 2 * math.pi * j / 12
+                        at = ((r0 + 0.15) * math.cos(t), y, 4.3 + (r0 + 0.15) * math.sin(t))
+                        self.assertTrue(half.has(*yb._round_y(*at, a)))
+            for y in (1.85, 0.0, -1.85):
+                self.assertFalse(back.has(0, y, 0))
+                self.assertFalse(back.has(1.2, y, 0) or back.has(0, y, -1.2))
+            self.assertFalse(back.has(0.7, 1.7, 0))
+            self.assertTrue(back.has(0.7, 1.5, 0) and back.has(0.7, -1.85, 0))
+            self.assertFalse(front.has(1.95, -1, 0))
+
+    def test_what_the_hub_cannot_take_is_refused(self):
+        for options in ({'blades': 6}, {'screws': True, 'screw': 0.9}, {'shaft': 2.0}, {'hub': 0.05}):
+            with self.assertRaises(ValueError):
+                self.build(foot=True, **options)
+
+    def test_blade_further_out_gets_a_longer_neck(self):
+        _, _, bodies = self.build(foot=True, hub=0.08)
+        blade = self.named(bodies, 'club')
+        self.assertTrue(all(blade.has(0, 0, z / 10) for z in range(35, 90)))
+
+    def test_plate_instead_when_the_shoulder_cannot_be_lofted(self):
+        real = yb.Shop.outline
+        def outline(shop, *args):
+            adsk.fusion.LoftFeatures.refuse_next = True
+            return real(shop, *args)
+        with mock.patch.object(yb.Shop, 'outline', outline):
+            _, _, bodies = self.build(foot=True)
+        blade = self.named(bodies, 'club')
+        self.assertTrue(all(blade.has(0, 0, z / 10) for z in range(35, 80)))
+        self.assertTrue(blade.has(-1.9, 0, 5.5))
+
+    def test_whole_rotor(self):
+        plan, p, bodies = self.build(split=True, foot=True, rotor=True)
+        self.assertEqual(len(bodies), 9)
+        for k in range(3):
+            for z in (3.7, 12.0, 40.0):
+                px, py = (0.0, 0.0) if z < 4 else [v for v in p.pins[0]] if z < 13 else \
+                    yb.edge_points(yb.outline_at(plan, z))[0]
+                here = (px + 0.1, py, z)
+                self.assertEqual(sum(b.has(*yb._round_y(*here, 2 * math.pi * k / 3)) for b in bodies),
+                                 sum(b.has(*here) for b in bodies))
+            self.assertEqual(sum(b.has(*yb._round_y(0, 0, 3.7, 2 * math.pi * k / 3)) for b in bodies), 1)
+
+
 class CommandFlow(unittest.TestCase):
     """The dialog, end to end: run, choose files, Import, close."""
 
@@ -397,11 +619,11 @@ class CommandFlow(unittest.TestCase):
         self.assertEqual(cmd.okButtonText, 'Import')
         self.assertEqual(cmd.size, yb.DIALOG_SIZE)
         items = cmd.commandInputs.items
-        for iid in ('files', 'settings', 'preview'):
+        for iid in ('files', 'settings', 'build', 'preview'):
             self.assertTrue(items[iid].isExpanded)
         # labels short enough for Fusion's label column; the rest is in tooltips
         for item in items.values():
-            if item.name and not item.isFullWidth and item.id not in ('files', 'settings', 'preview'):
+            if item.name and not item.isFullWidth and item.id not in ('files', 'settings', 'build', 'measures', 'preview'):
                 self.assertLessEqual(len(item.name), 18, item.name)
                 self.assertTrue(item.tooltip, item.id)
         for iid in ('bladeFile', 'airfoilFile', 'status', 'bladeBrowse', 'airfoilBrowse'):
@@ -475,6 +697,69 @@ class CommandFlow(unittest.TestCase):
             h.notify(args(input=tol, inputs=FakeInputs()))
         self.assertNotEqual(before, self.text(cmd, 'status'))
         self.assertIn('18 of 18 stations', self.text(cmd, 'status'))
+
+    def tick(self, cmd, **values):
+        for iid, value in values.items():
+            inp = cmd.commandInputs.itemById(iid)
+            inp.value = value
+            for h in cmd.inputChanged:
+                h.notify(args(input=inp, inputs=FakeInputs()))
+
+    def test_whole_rotor_from_the_dialog(self):
+        cmd = self.open_dialog()
+        self.ui.next_files = [JSON_EXAMPLE]
+        self.click(cmd, 'bladeBrowse')
+        self.tick(cmd, split=True, foot=True, rotor=True, pin=0.2)
+        status = self.text(cmd, 'status')
+        self.assertTrue(status.startswith('<b>Ready'), status)
+        self.assertNotIn('further out', status)         # this blade begins at 92 mm
+        for h in cmd.execute:
+            h.notify(args(command=cmd))
+        self.assertIn('created', self.ui.messages[-1][1], self.ui.messages[-1][1])
+        self.assertEqual(len(self.design.rootComponent.bodies), 9)       # 2 hub halves, a dome and 3 x 2
+
+    def test_a_blade_designed_for_a_smaller_hub_is_moved_out(self):
+        with open(JSON_EXAMPLE) as f:
+            data = json.load(f)
+        first = data['blade'][0]['pos']
+        for row in data['blade']:
+            row['pos'] = row['pos'] - first + 0.05
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'fifty.json')
+            with open(path, 'w') as f:
+                json.dump(data, f)
+            cmd = self.open_dialog()
+            self.ui.next_files = [path]
+            self.click(cmd, 'bladeBrowse')
+            self.tick(cmd, foot=True)
+            self.assertIn('10 mm further out', self.text(cmd, 'status'))
+            for h in cmd.execute:
+                h.notify(args(command=cmd))
+            self.assertIn('created', self.ui.messages[-1][1], self.ui.messages[-1][1])
+
+    def test_a_measure_that_does_not_fit_builds_nothing(self):
+        cmd = self.open_dialog()
+        self.ui.next_files = [JSON_EXAMPLE]
+        self.click(cmd, 'bladeBrowse')
+        self.tick(cmd, split=True, pin=1.5)
+        self.assertIn('too thick', self.text(cmd, 'status'))
+        for h in cmd.execute:
+            h.notify(args(command=cmd))
+        self.assertIn('Import failed', self.ui.messages[-1][1])
+        self.assertEqual(self.design.rootComponent.bodies, [])
+
+    def test_blade_count_comes_from_the_file(self):
+        with open(JSON_EXAMPLE) as f:
+            data = json.load(f)
+        data['meta'] = dict(data.get('meta') or {}, num_blades=5)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'five.json')
+            with open(path, 'w') as f:
+                json.dump(data, f)
+            cmd = self.open_dialog()
+            self.ui.next_files = [path]
+            self.click(cmd, 'bladeBrowse')
+            self.assertEqual(cmd.commandInputs.itemById('blades').value, 5)
 
     def test_cancelled_file_dialog_keeps_the_old_file(self):
         cmd = self.open_dialog()

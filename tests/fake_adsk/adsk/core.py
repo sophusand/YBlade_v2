@@ -15,6 +15,10 @@ class DialogResults:
     DialogCancel = 1
 
 
+class SurfaceTypes:
+    CylinderSurfaceType = 1
+
+
 class DropDownStyles:
     TextListDropDownStyle = 0
 
