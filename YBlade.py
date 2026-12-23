@@ -4,7 +4,7 @@
 """
 YBlade v5 -- import a wind turbine blade into Fusion 360, ready to print.
 
-Everything is chosen in QBlade esay / Vindmølle Designer and saved in its .json
+Everything is chosen in Wind Turbine Designer and saved in its .json
 export: the blade, whether it is split, the hub, the shaft and the number of
 blades. This script only builds what the file says. A plain QBlade blade file
 (.bld and .afl) can be read too, and gives the blade alone.
@@ -49,7 +49,7 @@ PIN_WALL = 0.10             # least plastic between a pin hole and the blade's s
 # club's own "Wing Grabber" parts, except that the plate is 4.6 mm thick, not
 # 4.1: it is the weakest link, and their pocket has the room. Every blade gets the same foot, whatever its
 # size, so any blade fits any hub. Do not change them, or old and new parts stop
-# fitting each other. QBlade esay draws the same hub and writes these measures in its
+# fitting each other. Wind Turbine Designer draws the same hub and writes these measures in its
 # file; check_hub refuses a file with others.
 ROOT = 6.0                  # where the blade begins, from the rotor centre
 PLATE = (4.02, 3.028)       # in the plane of the rotor, and along the shaft
@@ -270,7 +270,7 @@ def parse_json(data, unit=None):
 
 
 def hub_measures():
-    """What must be the same here and in QBlade esay for the parts to fit, in mm."""
+    """What must be the same here and in Wind Turbine Designer for the parts to fit, in mm."""
     mm = lambda v: round(v * 10.0, 3)
     return {
         'root': mm(ROOT), 'radius': mm(HUB_RADIUS), 'half_thickness': mm(HUB_HALF), 'gap': mm(2.0 * HUB_GAP),
@@ -284,23 +284,23 @@ def hub_measures():
 def check_hub(hub):
     """Refuse a file made for another hub: its feet would not fit this one."""
     if not isinstance(hub, dict):
-        raise ValueError('The file asks for the hub but does not say which. Export it again from QBlade esay.')
+        raise ValueError('The file asks for the hub but does not say which. Export it again from Wind Turbine Designer.')
     for key, mine in hub_measures().items():
         his = hub.get(key)
         same = his == mine if isinstance(mine, str) else \
             isinstance(his, (int, float)) and abs(his - mine) < 0.005
         if not same:
             raise ValueError(f'The hub in the file is not the one this YBlade makes ({key} is {his}, here '
-                             f'{mine}). Use the YBlade and the QBlade esay that belong together.')
+                             f'{mine}). Use the YBlade and the Wind Turbine Designer that belong together.')
 
 
 def parse_build(data, k):
-    """The choices made in QBlade esay, lengths in cm. None when the file has none."""
+    """The choices made in Wind Turbine Designer, lengths in cm. None when the file has none."""
     b = data.get('build')
     if b is None:
         return None
     if not isinstance(b, dict) or b.get('version') != 1:
-        raise ValueError('The file\'s "build" part is from another version of QBlade esay. Update YBlade.')
+        raise ValueError('The file\'s "build" part is from another version of Wind Turbine Designer. Update YBlade.')
     out = {}
     for key, name in (('split', 'split'), ('hub', 'foot'), ('rotor', 'rotor')):
         if not isinstance(b.get(key), bool):
@@ -1075,12 +1075,12 @@ def build_blade(design, comp, plan, name, dialog=None, parts=None):
 
 # ---------------------------------------------------------------------- command UI
 #
-# One button and a summary: every choice is made in QBlade esay.
+# One button and a summary: every choice is made in Wind Turbine Designer.
 
 DIALOG_SIZE = (460, 460)
 DIALOG_MIN_SIZE = (380, 340)
 
-# QBlade esay writes here. The newest export is chosen when the dialog opens.
+# Wind Turbine Designer writes here. The newest export is chosen when the dialog opens.
 EXPORTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        'Q blade esay', 'vindmoelle-designer', 'exports')
 
@@ -1116,7 +1116,7 @@ def _prepare():
         notes += parts.notes
     else:
         notes.append('The file has no choices about hub and splitting, so only the blade is made. '
-                     'Make them in QBlade esay and export again.')
+                     'Make them in Wind Turbine Designer and export again.')
     # that every station has its own outline is normal here, not news
     notes += [n for n in plan.notes if 'own section outline' not in n]
     return blade, plan, parts, notes
@@ -1126,7 +1126,7 @@ def _refresh():
     """Show the chosen file and what will be built, before Import is pressed."""
     path = _files['blade']
     if not path:
-        _ui['status'].formattedText = '<b>Choose a file from QBlade esay.</b>'
+        _ui['status'].formattedText = '<b>Choose a file from Wind Turbine Designer.</b>'
         return
     title = f'<b>{_esc(os.path.basename(path))}</b>'
     try:
@@ -1151,7 +1151,7 @@ def _browse(ui, title, file_filter):
 
 
 def _choose(ui):
-    path = _browse(ui, 'Blade from QBlade esay', 'Blade files (*.json *.bld);;All files (*.*)')
+    path = _browse(ui, 'Blade from Wind Turbine Designer', 'Blade files (*.json *.bld);;All files (*.*)')
     if not path:
         return
     airfoil = ''
@@ -1239,7 +1239,7 @@ class CreatedHandler(adsk.core.CommandCreatedEventHandler):
             _ui['status'] = status
             choose = inputs.addBoolValueInput('choose', 'Choose another file...', False, '', False)
             choose.isFullWidth = True
-            choose.tooltip = 'A blade exported by QBlade esay'
+            choose.tooltip = 'A blade exported by Wind Turbine Designer'
             _refresh()
         except Exception:
             ui.messageBox(traceback.format_exc(), 'YBlade v' + VERSION)

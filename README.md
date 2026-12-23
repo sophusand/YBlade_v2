@@ -1,7 +1,7 @@
 # YBlade v5 - import wind turbine blades into Fusion 360
 
-A Fusion 360 script that builds the wind turbine rotor you designed in QBlade esay /
-Vindmølle Designer: the blade, split for the printer if you like, and the hub it fits.
+A Fusion 360 script that builds the wind turbine rotor you designed in
+Wind Turbine Designer: the blade, split for the printer if you like, and the hub it fits.
 Every choice is made there and saved in its `.json` export. Here you only press *Import*.
 
 ![Blade Import Demo](Blade%20importing.gif)
@@ -9,10 +9,10 @@ Every choice is made there and saved in its `.json` export. Here you only press 
 ## What's new in v5
 
 - **One button and a summary.** The settings are gone from Fusion. The newest export from
-  QBlade esay is already chosen when the dialog opens.
+  Wind Turbine Designer is already chosen when the dialog opens.
 - **The file decides.** Number of blades, hub, split, pins, shaft hole and whole rotor
   are read from the file.
-- **One hub.** QBlade esay draws the bodies Fusion made, and writes the hub's measures in
+- **One hub.** Wind Turbine Designer draws the bodies Fusion made, and writes the hub's measures in
   the file. A file made for another hub is refused.
 - **No metal screws.** The option from v4 is gone; the printed dome holds the hub together.
 
@@ -27,7 +27,7 @@ nothing has been printed yet, so print a foot, a hub and a dome first and try th
 ### One hub for every blade
 
 - The hub is 100 mm across, and the blade begins **60 mm** from the rotor centre.
-  QBlade esay does this for you.
+  Wind Turbine Designer does this for you.
 - Print one hub for each number of blades, 2 to 5. More do not fit round it.
 - The back has a shaft hole, four 5.9 mm holes on a 24 mm circle and a recess of
   32.4 mm for the generator's flange, as on the club's own hub.
@@ -37,7 +37,7 @@ nothing has been printed yet, so print a foot, a hub and a dome first and try th
   are therefore squeezed first, and about 0.9 mm of air is left between the halves: the
   whole force of the thread goes to the feet.
 - The measures are constants at the top of `YBlade.py`. Changing them means that
-  old blades and new hubs no longer fit each other. QBlade esay needs the same
+  old blades and new hubs no longer fit each other. Wind Turbine Designer needs the same
   measures (`core/parts.py`) and new drawings (`tools/hub_mesh.py`).
 
 ### Putting it together
@@ -55,7 +55,7 @@ nothing has been printed yet, so print a foot, a hub and a dome first and try th
 
 A blade that comes loose is dangerous. Test the joints by pulling, start in weak
 wind, and stay out of the plane of the rotor and away from in front of and behind it.
-Vindmølle Designer makes a rough check of the foot. Nothing covers the hub or the
+Wind Turbine Designer makes a rough check of the foot. Nothing covers the hub or the
 glued joint.
 
 ## What's new in v3
@@ -109,7 +109,7 @@ v5 uses its own command name, so it can sit next to an older YBlade.
 
 ## Usage
 
-1. In QBlade esay: make your choices, and press **Eksportér til Fusion**.
+1. In Wind Turbine Designer: make your choices, and press **Export to Fusion**.
 2. In Fusion: open or create a design, and run **YBlade** from Scripts and Add-Ins.
 3. Check the summary, and press **Import**. *Choose another file...* picks an older export.
 
@@ -129,7 +129,7 @@ root is at Z = 0.
 ## The combined .json format
 
 One file holds the stations and the section outline. Fysik Klubben's
-Vindmølle Designer exports it, and it is easy to write from a spreadsheet or a
+Wind Turbine Designer exports it, and it is easy to write from a spreadsheet or a
 script.
 
 ```json

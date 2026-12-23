@@ -3,7 +3,7 @@
 	"type": "script",
 	"author": "Jan Mrázek, updated by sophusand / Fysik Klubben",
 	"description": {
-		"": "YBlade v5: build the blade, hub and rotor chosen in QBlade esay / Vindmølle Designer."
+		"": "YBlade v5: build the blade, hub and rotor chosen in Wind Turbine Designer."
 	},
 	"version": "5.0.0",
 	"supportedOS": "windows|mac",

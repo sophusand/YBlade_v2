@@ -562,7 +562,7 @@ def choices(**kw):
 
 
 def exported(build=None, hub=None, blades=3, root=0.06):
-    """What QBlade esay writes, for a 40 cm blade."""
+    """What Wind Turbine Designer writes, for a 40 cm blade."""
     rows = [{'pos': root + 0.4 * i / 24, 'chord': 0.087 - 0.042 * i / 24, 'twist': 38 * (1 - i / 24) ** 2 + 3,
              'points': naca4(0.04, 0.4, 0.18 - 0.08 * min(i / 12, 1))} for i in range(25)]
     data = {'meta': {'name': 'club', 'num_blades': blades, 'units': 'Meter'}, 'blade': rows}
