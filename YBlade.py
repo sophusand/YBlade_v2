@@ -2,18 +2,15 @@
 #Description-Import a wind turbine blade (QBlade .bld + .afl, or one combined .json) into Fusion 360 ready to print.
 
 """
-YBlade v4 -- import a wind turbine blade into Fusion 360, ready to print.
+YBlade v5 -- import a wind turbine blade into Fusion 360, ready to print.
 
-Input is either
-  * a QBlade blade file (.bld, QBlade CE 2.x or v0.963) plus the airfoil it
-    uses (.afl), or
-  * one combined .json file that holds the stations and the section outline,
-    optionally a different outline per station (see README.md).
+Everything is chosen in QBlade esay / Vindmølle Designer and saved in its .json
+export: the blade, whether it is split, the hub, the shaft and the number of
+blades. This script only builds what the file says. A plain QBlade blade file
+(.bld and .afl) can be read too, and gives the blade alone.
 
 Every station becomes its own sketch on its own construction plane, and the
-blade is one loft through all of them. On request the blade also gets a foot
-and a matching hub, is split in two with holes for dowel pins,
-and is copied round the hub to a whole rotor. The file-reading and geometry code
+blade is one loft through all of them. The file-reading and geometry code
 above the "Fusion" line does not touch the Fusion API, so it can be tested
 outside Fusion (see tests/).
 """
@@ -27,9 +24,9 @@ import traceback
 import adsk.core
 import adsk.fusion
 
-VERSION = '4.0.0'
-CMD_ID = 'YBladeV4Import'
-CMD_NAME = 'YBlade v4: import blade'
+VERSION = '5.0.0'
+CMD_ID = 'YBladeV5Import'
+CMD_NAME = 'YBlade v5: import blade'
 
 # Fusion works in centimetres internally.
 UNIT_TO_CM = {'meter': 100.0, 'decimeter': 10.0, 'centimeter': 1.0, 'millimeter': 0.1}
@@ -40,6 +37,9 @@ UNIT_ALIASES = {'m': 'meter', 'meters': 'meter', 'metre': 'meter', 'dm': 'decime
 # form a closed sketch profile, whatever the user asks for.
 MIN_TE_GAP_CM = 0.002
 
+TE_GAP = 0.05               # the trailing edge is opened to at least this, cm
+TOLERANCE = 0.005           # a station is left out if the blade moves less than this without it, cm
+
 # Fixed measures of the printed parts, cm.
 PIN_PLAY = 0.02             # pin hole diameter minus pin diameter
 PIN_WALL = 0.10             # least plastic between a pin hole and the blade's surface
@@ -49,7 +49,8 @@ PIN_WALL = 0.10             # least plastic between a pin hole and the blade's s
 # club's own "Wing Grabber" parts, except that the plate is 4.6 mm thick, not
 # 4.1: it is the weakest link, and their pocket has the room. Every blade gets the same foot, whatever its
 # size, so any blade fits any hub. Do not change them, or old and new parts stop
-# fitting each other.
+# fitting each other. QBlade esay draws the same hub and writes these measures in its
+# file; check_hub refuses a file with others.
 ROOT = 6.0                  # where the blade begins, from the rotor centre
 PLATE = (4.02, 3.028)       # in the plane of the rotor, and along the shaft
 PLATE_CORNER = 0.14         # cut off the corners: the pocket is rounded there
@@ -76,14 +77,11 @@ DOME_ROOM = 1.0             # depth of the threaded hole in the dome
 DOME = [(0.0, 2.5), (0.3, 2.492), (1.0, 2.413), (2.0, 2.158), (3.0, 1.747), (4.0, 1.191), (4.4, 0.93),
         (4.6, 0.791), (4.7, 0.705), (4.8, 0.591), (4.9, 0.427), (4.98, 0.19), (5.0, 0.0)]
 GRIPS, GRIP_CIRCLE, GRIP_RADIUS = 15, 5.39, 0.742
-SCREW_CIRCLE = 4.3          # with screws instead: that clamp the halves, one between each pair of blades
 MOUNT_CIRCLE, MOUNT_HOLE = 1.2, 0.59    # four bolts to the generator's flange
 RECESS_RADIUS, RECESS = 1.62, 0.3       # room for that flange in the back
 HUB_BLADES = (2, 5)         # more pockets than five run into each other
-SCREW_PLAY = 0.04           # screw hole diameter minus screw diameter
 
 handlers = []
-_last_folder = ''
 
 
 class Station:
@@ -104,12 +102,13 @@ class Station:
 class BladeData:
     """Everything read from the input files, plus notes worth showing the user."""
 
-    def __init__(self, stations, outline, name, notes, blades=None):
+    def __init__(self, stations, outline, name, notes, blades=None, build=None):
         self.stations = stations
         self.outline = outline      # shared outline (unit chord); None if every station has its own
         self.name = name
         self.notes = notes
         self.blades = blades        # number of blades, when the file says
+        self.build = build          # what to make of it (see parse_build), when the file says
 
 
 # ===================================================================== reading files
@@ -267,7 +266,56 @@ def parse_json(data, unit=None):
         blades = int(meta.get('num_blades') or 0) or None
     except (TypeError, ValueError):
         blades = None
-    return BladeData(stations, shared, meta.get('name') or '', notes, blades)
+    return BladeData(stations, shared, meta.get('name') or '', notes, blades, parse_build(data, k))
+
+
+def hub_measures():
+    """What must be the same here and in QBlade esay for the parts to fit, in mm."""
+    mm = lambda v: round(v * 10.0, 3)
+    return {
+        'root': mm(ROOT), 'radius': mm(HUB_RADIUS), 'half_thickness': mm(HUB_HALF), 'gap': mm(2.0 * HUB_GAP),
+        'plate_width': mm(PLATE[0]), 'plate_depth': mm(PLATE[1]), 'plate_top': mm(PLATE_TOP),
+        'plate_bottom': mm(PLATE_BOTTOM), 'neck_radius': mm(NECK_RADIUS), 'neck_top': mm(NECK_TOP),
+        'pocket_width': mm(POCKET[0]), 'pocket_depth': mm(POCKET[1]), 'bore_radius': mm(BORE_RADIUS),
+        'thread': THREAD[1], 'dome_height': mm(DOME[0][1]),
+    }
+
+
+def check_hub(hub):
+    """Refuse a file made for another hub: its feet would not fit this one."""
+    if not isinstance(hub, dict):
+        raise ValueError('The file asks for the hub but does not say which. Export it again from QBlade esay.')
+    for key, mine in hub_measures().items():
+        his = hub.get(key)
+        same = his == mine if isinstance(mine, str) else \
+            isinstance(his, (int, float)) and abs(his - mine) < 0.005
+        if not same:
+            raise ValueError(f'The hub in the file is not the one this YBlade makes ({key} is {his}, here '
+                             f'{mine}). Use the YBlade and the QBlade esay that belong together.')
+
+
+def parse_build(data, k):
+    """The choices made in QBlade esay, lengths in cm. None when the file has none."""
+    b = data.get('build')
+    if b is None:
+        return None
+    if not isinstance(b, dict) or b.get('version') != 1:
+        raise ValueError('The file\'s "build" part is from another version of QBlade esay. Update YBlade.')
+    out = {}
+    for key, name in (('split', 'split'), ('hub', 'foot'), ('rotor', 'rotor')):
+        if not isinstance(b.get(key), bool):
+            raise ValueError(f'"build.{key}" in the file must be true or false.')
+        out[name] = b[key]
+    for key in ('cut_at', 'pin', 'pin_depth', 'shaft'):
+        v = b.get(key)
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise ValueError(f'"build.{key}" in the file is not a length.')
+        out[key] = v * k
+    if out['foot']:
+        check_hub(data.get('hub'))
+    if (out['foot'] or out['rotor']) and not (data.get('meta') or {}).get('num_blades'):
+        raise ValueError('The file does not say how many blades there are.')
+    return out
 
 
 def read_json(path, unit=None):
@@ -466,15 +514,6 @@ def edge_points(outline):
     return le, te
 
 
-def describe(plan, te_gap_cm):
-    lines = [f'{plan.used} of {plan.total} stations used (the rest lie within the tolerance).',
-             f'Blade length {(plan.zs[-1] - plan.zs[0]) * 10:.1f} mm.']
-    if plan.opened:
-        lines.append(f'Trailing edge opened to {max(te_gap_cm, MIN_TE_GAP_CM) * 10:.2f} mm '
-                     f'on {plan.opened} of {plan.total} stations.')
-    return lines + plan.notes
-
-
 # ============================================================== parts for the printer
 #
 # Everything below is worked out in the blade's own frame: root to tip along +Z,
@@ -557,10 +596,9 @@ class Parts:
 
 
 class Hub:
-    """The hub for a number of blades, and the root of the blade in it. `screw` is
-    None when the dome holds it together."""
+    """The hub for a number of blades, and the root of the blade in it."""
 
-    def __init__(self, root, blades, shaft, screw=None):
+    def __init__(self, root, blades, shaft):
         low, high = HUB_BLADES
         if not low <= blades <= high:
             raise ValueError(f'The standard hub takes {low} to {high} blades, not {blades}.')
@@ -568,14 +606,6 @@ class Hub:
             raise ValueError(f'The blade must begin {ROOT * 10:.0f} mm from the rotor centre.')
         if not 0.2 <= shaft <= 1.5:
             raise ValueError('The shaft hole must be between 2 and 15 mm.')
-        half = math.pi / blades
-        # from the clamping screw to the nearest corner of a pocket
-        near = math.dist((SCREW_CIRCLE * math.cos(half), SCREW_CIRCLE * math.sin(half)),
-                         (PLATE_TOP, POCKET[0] / 2.0)) if blades > 2 else 9.0
-        self.screw_hole = screw + SCREW_PLAY if screw is not None else None
-        if screw is not None and (not 0.2 <= screw <= 0.5 or
-                                  self.screw_hole / 2.0 + 0.2 > min(near, HUB_RADIUS - SCREW_CIRCLE)):
-            raise ValueError('The clamping screws must be between M2 and M5.')
         self.root, self.blades, self.shaft = root, blades, shaft
 
 
@@ -598,10 +628,9 @@ def plan_parts(plan, o, blades):
             p.notes.append('Only one pin fits, so it does not stop the outer part from turning. '
                            'Line it up by hand, or use thinner pins.')
     if o['foot']:
-        p.foot = Hub(plan.zs[0], blades, o['shaft'], o['screw'] if o['screws'] else None)
+        p.foot = Hub(plan.zs[0], blades, o['shaft'])
         p.notes.append(f'Standard foot, and a two-part hub {HUB_RADIUS * 20:.0f} mm across for {blades} blades.')
-        p.notes.append(f'{blades} screws M{o["screw"] * 10:g} x 45 with nuts clamp the hub.' if o['screws'] else
-                       'The dome screws onto the hub and squeezes the feet. No metal screws hold the blades.')
+        p.notes.append('The dome screws onto the hub and squeezes the feet.')
     if o['rotor']:
         if plan.zs[0] <= 0.1:
             raise ValueError('The blade starts at the rotor centre, so the blades would run into each other.')
@@ -846,8 +875,8 @@ def round_outline(outline, radius):
     return out
 
 
-def add_foot(shop, body, outline, root):
-    """The standard foot under a blade that begins at `root`."""
+def build_foot(shop):
+    """The plate and its neck, the same for every blade."""
     top = shop.level(PLATE_TOP, 'foot')
     plate = shop.extrude(shop.draw(top, 'foot plate', boxes=[_box(*PLATE, PLATE_TOP, PLATE_CORNER)]),
                          PLATE_BOTTOM - PLATE_TOP)
@@ -860,6 +889,12 @@ def add_foot(shop, body, outline, root):
     sides = [[(-2.2, a, PLATE_TOP), (2.2, a, PLATE_TOP), (2.2, b, PLATE_TOP), (-2.2, b, PLATE_TOP)]
              for a, b in ((-h - 0.5, -h), (h, h + 0.5))]
     shop.extrude(shop.draw(top, 'foot sides', boxes=sides), NECK_TOP - PLATE_TOP, cut=[foot])
+    return foot
+
+
+def add_foot(shop, body, outline, root):
+    """The standard foot under a blade that begins at `root`."""
+    foot = build_foot(shop)
     low, high = shop.level(NECK_TOP, 'neck'), shop.level(root, 'root')
     try:
         # just inside the flat sides, so nothing sticks out in the hub's bore
@@ -875,14 +910,14 @@ def add_foot(shop, body, outline, root):
 
 def build_hub(shop, hub):
     """Back half (with the pillar and the generator's bolts), front half, and the
-    dome, which is None when screws hold the hub together."""
+    dome that screws on and holds them together."""
     up, n = shop.up, hub.blades
     back = shop.extrude(shop.draw(shop.across(HUB_HALF, 'hub back'), 'hub back',
                                   circles=[((0.0, HUB_HALF, 0.0), HUB_RADIUS)]), -up * (HUB_HALF - HUB_GAP))
     pillar = shop.extrude(shop.draw(shop.across(0.5, 'pillar'), 'pillar',
-                                    circles=[((0.0, 0.5, 0.0), PILLAR_RADIUS)]), -up * (0.5 + HUB_HALF - (0.0 if hub.screw_hole else THREAD_BELOW)))
-    thread = [] if hub.screw_hole else [shop.threaded(THREAD_BELOW - HUB_HALF, THREAD_BELOW + THREAD_ABOVE, 'thread')]
-    back = shop.join(back, [pillar] + thread)
+                                    circles=[((0.0, 0.5, 0.0), PILLAR_RADIUS)]), -up * (0.5 + HUB_HALF - THREAD_BELOW))
+    thread = shop.threaded(THREAD_BELOW - HUB_HALF, THREAD_BELOW + THREAD_ABOVE, 'thread')
+    back = shop.join(back, [pillar, thread])
     front = shop.extrude(shop.draw(shop.across(-HUB_GAP, 'hub front'), 'hub front',
                                    circles=[((0.0, -HUB_GAP, 0.0), HUB_RADIUS)]), -up * (HUB_HALF - HUB_GAP))
 
@@ -914,12 +949,7 @@ def build_hub(shop, hub):
                  through, cut=[back], both_ways=True)
     shop.extrude(shop.draw(shop.across(HUB_HALF, 'recess'), 'recess',
                            circles=[((0.0, HUB_HALF, 0.0), RECESS_RADIUS)]), -up * RECESS, cut=[back])
-    if not hub.screw_hole:
-        return back, front, build_dome(shop)
-    screws = [(_round_y(0.0, 0.0, SCREW_CIRCLE, math.pi * (2 * k + 1) / n), hub.screw_hole / 2.0)
-              for k in range(n)]
-    shop.extrude(shop.draw(xz, 'clamping screws', circles=screws), through, cut=[back, front], both_ways=True)
-    return back, front, None
+    return back, front, build_dome(shop)
 
 
 def build_dome(shop):
@@ -959,8 +989,7 @@ def add_parts(comp, body, p, outline, name, dialog=None):
         back, front, dome = build_hub(shop, p.foot)
         _name(back, f'Hub back, {p.foot.blades} blades')
         _name(front, f'Hub front, {p.foot.blades} blades')
-        if dome:
-            _name(dome, 'Hub dome')
+        _name(dome, 'Hub dome')
     bodies = [body]
     if p.cut is not None:
         _progress(dialog, 9, 'Splitting the blade...')
@@ -973,7 +1002,7 @@ def add_parts(comp, body, p, outline, name, dialog=None):
     return shop
 
 
-def build_blade(design, comp, plan, name, guide_rails=False, center_mass=False, dialog=None, parts=None):
+def build_blade(design, comp, plan, name, dialog=None, parts=None):
     """Sketches, construction planes, the loft and the parts asked for.
     Returns (body, summary lines)."""
     timeline = None
@@ -1022,39 +1051,11 @@ def build_blade(design, comp, plan, name, guide_rails=False, center_mass=False, 
         loft = lofts.add(loft_in)
     except RuntimeError as err:
         raise RuntimeError(f'Fusion could not loft through the {n} stations:\n{err}\n\n'
-                           f'Try a larger "Trailing edge" or a larger "Tolerance" setting.')
+                           f'Try a thicker trailing edge or fewer changes along the blade.')
     body = loft.bodies.item(0)
     _name(body, name)
 
-    if guide_rails:
-        guide = sketches.add(xy)
-        _name(guide, f'{name} leading and trailing edge')
-        le_pts, te_pts = adsk.core.ObjectCollection.create(), adsk.core.ObjectCollection.create()
-        for z, outline in zip(plan.zs, plan.outlines):
-            le, te = edge_points(outline)
-            le_pts.add(adsk.core.Point3D.create(le[0], le[1], z))
-            te_pts.add(adsk.core.Point3D.create(te[0], te[1], z))
-        guide.sketchCurves.sketchFittedSplines.add(le_pts)
-        guide.sketchCurves.sketchFittedSplines.add(te_pts).isConstruction = True
-
     summary = []
-    if center_mass:
-        _progress(dialog, 9, 'Moving the blade...')
-        com = body.physicalProperties.centerOfMass
-        lowest = body.boundingBox.minPoint.z
-        move = adsk.core.Matrix3D.create()
-        move.translation = adsk.core.Vector3D.create(-com.x, -com.y, -lowest)
-        bodies = adsk.core.ObjectCollection.create()
-        bodies.add(body)
-        moves = comp.features.moveFeatures
-        if hasattr(moves, 'createInput2'):
-            move_in = moves.createInput2(bodies)
-            move_in.defineAsFreeMove(move)
-        else:
-            move_in = moves.createInput(bodies, move)
-        moves.add(move_in)
-        summary.append('Moved so the centre of mass is on the Z axis and the root at Z = 0.')
-
     if parts:
         shop = add_parts(comp, body, parts, plan.outlines[0], name, dialog)
         summary += shop.notes
@@ -1074,133 +1075,92 @@ def build_blade(design, comp, plan, name, guide_rails=False, center_mass=False, 
 
 # ---------------------------------------------------------------------- command UI
 #
-# Fusion gives the labels about a third of the dialog's width and cuts off
-# anything longer, so the labels are short and the explanations sit in the
-# tooltips. File names are shown in text boxes across the full width instead of
-# whole paths in narrow fields.
+# One button and a summary: every choice is made in QBlade esay.
 
-DIALOG_SIZE = (480, 780)
-DIALOG_MIN_SIZE = (420, 520)
+DIALOG_SIZE = (460, 460)
+DIALOG_MIN_SIZE = (380, 340)
 
-MAX_BLADES = 12
+# QBlade esay writes here. The newest export is chosen when the dialog opens.
+EXPORTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                       'Q blade esay', 'vindmoelle-designer', 'exports')
 
 _files = {'blade': '', 'airfoil': ''}
-_ui = {}                # the dialog's inputs by id, kept so nothing has to be looked up
+_ui = {}                # the dialog's inputs by id
 
 
 def _esc(text):
     return html.escape(str(text), quote=False)
 
 
-def _file_html(path, empty):
-    if not path:
-        return f'<i>{_esc(empty)}</i>'
-    folder = os.path.basename(os.path.dirname(path)) or os.path.dirname(path)
-    return f'<b>{_esc(os.path.basename(path))}</b><br>in folder {_esc(folder)}'
+def newest_export(folder):
+    """The .json file saved last, or '' when there is none."""
+    try:
+        files = [os.path.join(folder, n) for n in os.listdir(folder)
+                 if n.endswith('.json') and not n.startswith('.')]
+        return max(files, key=os.path.getmtime, default='')
+    except OSError:
+        return ''
 
 
-def _set_status(title, lines=()):
-    body = ''.join(f'<br>&bull; {_esc(line)}' for line in lines)
-    _ui['status'].formattedText = f'<b>{_esc(title)}</b>{body}'
-
-
-def _options():
-    unit = _ui['unit'].selectedItem.name
-    return {
-        'blade': _files['blade'],
-        'airfoil': _files['airfoil'],
-        'unit': None if unit == 'Auto' else unit,
-        'te_gap': _ui['teGap'].value,          # cm
-        'tolerance': _ui['tolerance'].value,   # cm
-        'start_at_zero': _ui['startAtZero'].value,
-        'center_mass': _ui['centerMass'].value,
-        'guide_rails': _ui['guideRails'].value,
-        'split': _ui['split'].value,
-        'foot': _ui['foot'].value,
-        'rotor': _ui['rotor'].value,
-        'blades': _ui['blades'].value,
-        'cut_at': _ui['cutAt'].value,
-        'pin': _ui['pin'].value,
-        'pin_depth': _ui['pinDepth'].value,
-        'shaft': _ui['shaft'].value,
-        'screws': _ui['screws'].value,
-        'screw': _ui['screw'].value,
-    }
-
-
-def _prepare(o):
+def _prepare():
     """Everything worked out before Fusion is touched: (blade, plan, parts, notes).
-    The hub is at the origin, so a foot or a rotor keeps the blade's real radius."""
-    in_place = o['foot'] or o['rotor']
-    blade = load_blade(o['blade'], o['airfoil'], o['unit'])
-    plan = plan_blade(blade, o['te_gap'], o['tolerance'], o['start_at_zero'] and not in_place)
-    moved = 0.0
-    if o['foot'] and plan.zs[0] < ROOT - 1e-6:
-        moved = ROOT - plan.zs[0]
-        plan.zs = [z + moved for z in plan.zs]
-    parts = plan_parts(plan, o, o['blades'])
-    notes = describe(plan, o['te_gap']) + parts.notes
-    if moved > 0.005:
-        notes.append(f'The blade sits {moved * 10:.0f} mm further out than designed, because the hub is '
-                     f'{ROOT * 10:.0f} mm to the blade root. Design it with a hub radius of '
-                     f'{ROOT * 10:.0f} mm to get the twist exactly right.')
-    if in_place and o['start_at_zero'] and not moved:
-        notes.append('The blade keeps its real distance from the centre, so it fits the hub.')
-    if o['center_mass'] and (in_place or o['split']):
-        notes.append('"Centre mass on Z" is not used together with split, foot or rotor.')
+    The hub is at the origin, so with a hub or a rotor the blade keeps its real radius."""
+    blade = load_blade(_files['blade'], _files['airfoil'])
+    o = blade.build
+    in_place = bool(o) and (o['foot'] or o['rotor'])
+    plan = plan_blade(blade, TE_GAP, TOLERANCE, not in_place)
+    notes = [f'Blade length {(plan.zs[-1] - plan.zs[0]) * 10:.0f} mm.']
+    parts = None
+    if o:
+        parts = plan_parts(plan, o, blade.blades)
+        notes += parts.notes
+    else:
+        notes.append('The file has no choices about hub and splitting, so only the blade is made. '
+                     'Make them in QBlade esay and export again.')
+    # that every station has its own outline is normal here, not news
+    notes += [n for n in plan.notes if 'own section outline' not in n]
     return blade, plan, parts, notes
 
 
-def _moves_mass(o):
-    return o['center_mass'] and not (o['foot'] or o['rotor'] or o['split'])
-
-
 def _refresh():
-    """Show the chosen files and what will be built, before Import is pressed."""
-    o = _options()
-    is_json = o['blade'].lower().endswith('.json')
-    _ui['bladeFile'].formattedText = _file_html(o['blade'], 'No blade file chosen yet.')
-    _ui['airfoilFile'].formattedText = _file_html(o['airfoil'], 'No airfoil file chosen yet.')
-    for iid in ('airfoilBrowse', 'airfoilFile'):
-        _ui[iid].isVisible = not is_json        # a .json carries its own airfoil
-    if not o['blade']:
-        _set_status('Choose a blade file.',
-                    ['QBlade: the blade (.bld), then its airfoil (.afl).',
-                     'QBlade esay / Vindmølle Designer: the .json export alone.'])
+    """Show the chosen file and what will be built, before Import is pressed."""
+    path = _files['blade']
+    if not path:
+        _ui['status'].formattedText = '<b>Choose a file from QBlade esay.</b>'
         return
-    if not is_json and not o['airfoil']:
-        _set_status('Now choose the airfoil file (.afl) the blade uses.')
-        return
+    title = f'<b>{_esc(os.path.basename(path))}</b>'
     try:
-        blade, _, _, notes = _prepare(o)
-        _set_status(f'Ready to import "{blade.name}"', notes)
+        lines = _prepare()[3]
+        body = ''.join(f'<br>&bull; {_esc(line)}' for line in lines)
+        _ui['status'].formattedText = f'{title}<br>{body}'
     except Exception as err:
-        _set_status('Problem with the file:', [str(err)])
+        _ui['status'].formattedText = f'{title}<br><br><b>Problem with the file:</b> {_esc(err)}'
 
 
 def _browse(ui, title, file_filter):
-    global _last_folder
     dlg = ui.createFileDialog()
     dlg.isMultiSelectEnabled = False
     dlg.title = title
     dlg.filter = file_filter
-    if _last_folder:
-        dlg.initialDirectory = _last_folder
+    folder = os.path.dirname(_files['blade']) or EXPORTS
+    if os.path.isdir(folder):
+        dlg.initialDirectory = folder
     if dlg.showOpen() != adsk.core.DialogResults.DialogOK:
         return None
-    _last_folder = os.path.dirname(dlg.filename)
     return dlg.filename
 
 
-def _use_blade_count(path):
-    """Set "Blades" to what the file says. A file that cannot be read is
-    reported by _refresh."""
-    try:
-        blades = load_blade(path).blades if path.lower().endswith('.json') else None
-    except Exception:
+def _choose(ui):
+    path = _browse(ui, 'Blade from QBlade esay', 'Blade files (*.json *.bld);;All files (*.*)')
+    if not path:
         return
-    if blades and 1 < blades <= MAX_BLADES:
-        _ui['blades'].value = blades
+    airfoil = ''
+    if not path.lower().endswith('.json'):
+        airfoil = _browse(ui, 'The airfoil (.afl) this QBlade blade uses',
+                          'Airfoil files (*.afl *.dat *.txt);;All files (*.*)')
+        if not airfoil:
+            return
+    _files.update(blade=path, airfoil=airfoil)
 
 
 class ExecuteHandler(adsk.core.CommandEventHandler):
@@ -1214,16 +1174,14 @@ class ExecuteHandler(adsk.core.CommandEventHandler):
             design = adsk.fusion.Design.cast(app.activeProduct)
             if not design:
                 raise RuntimeError('Open a design (the Design workspace) first.')
-            o = _options()
             dialog = ui.createProgressDialog()
             dialog.isCancelButtonShown = False
-            dialog.show('YBlade', 'Reading the files...', 0, 10)
-            blade, plan, parts, notes = _prepare(o)
-            body, extra = build_blade(design, design.activeComponent, plan, blade.name,
-                                      o['guide_rails'], _moves_mass(o), dialog, parts)
+            dialog.show('YBlade', 'Reading the file...', 0, 10)
+            blade, plan, parts, notes = _prepare()
+            _, extra = build_blade(design, design.activeComponent, plan, blade.name, dialog, parts)
             dialog.hide()
             dialog = None
-            ui.messageBox('\n'.join([f'Blade "{blade.name}" created.', '']
+            ui.messageBox('\n'.join([f'"{blade.name}" created.', '']
                                     + ['- ' + line for line in notes + extra]),
                           'YBlade v' + VERSION)
         except Exception as err:
@@ -1236,43 +1194,22 @@ class InputChangedHandler(adsk.core.InputChangedEventHandler):
     def notify(self, args):
         ui = adsk.core.Application.get().userInterface
         try:
-            changed = args.input
-            if changed.id in ('status', 'bladeFile', 'airfoilFile'):
-                return
-            if changed.id == 'bladeBrowse':
-                changed.value = False   # a button: reset it, whatever Fusion set it to
-                path = _browse(ui, 'Blade file (.bld or .json)',
-                               'Blade files (*.bld *.json);;All files (*.*)')
-                if path:
-                    _files['blade'] = path
-                    _use_blade_count(path)
-            elif changed.id == 'airfoilBrowse':
-                changed.value = False
-                path = _browse(ui, 'Airfoil file (.afl)',
-                               'Airfoil files (*.afl *.dat *.txt);;All files (*.*)')
-                if path:
-                    _files['airfoil'] = path
-            _refresh()
+            if args.input.id == 'choose':
+                args.input.value = False    # a button: reset it, whatever Fusion set it to
+                _choose(ui)
+                _refresh()
         except Exception:
             ui.messageBox(traceback.format_exc(), 'YBlade v' + VERSION)
 
 
 class ValidateHandler(adsk.core.ValidateInputsEventHandler):
     def notify(self, args):
-        blade = _files['blade']
-        args.areInputsValid = bool(blade) and (blade.lower().endswith('.json') or bool(_files['airfoil']))
+        args.areInputsValid = bool(_files['blade'])
 
 
 class DestroyHandler(adsk.core.CommandEventHandler):
     def notify(self, args):
         adsk.terminate()            # the script set autoTerminate(False), so it ends itself here
-
-
-def _tip(item, short, long=''):
-    item.tooltip = short
-    if long:
-        item.tooltipDescription = long
-    return item
 
 
 class CreatedHandler(adsk.core.CommandCreatedEventHandler):
@@ -1294,110 +1231,15 @@ class CreatedHandler(adsk.core.CommandCreatedEventHandler):
             except Exception:
                 pass                # older Fusion: default size
 
-            _files.update(blade='', airfoil='')
+            _files.update(blade=newest_export(EXPORTS), airfoil='')
             _ui.clear()
             inputs = cmd.commandInputs
-
-            def keep(item):
-                _ui[item.id] = item
-                return item
-
-            def text_box(parent, iid, rows):
-                box = keep(parent.addTextBoxCommandInput(iid, '', '', rows, True))
-                box.isFullWidth = True
-                return box
-
-            def button(parent, iid, label, tip, long):
-                btn = keep(parent.addBoolValueInput(iid, label, False, '', False))
-                btn.isFullWidth = True
-                return _tip(btn, tip, long)
-
-            files = inputs.addGroupCommandInput('files', 'Files')
-            files.isExpanded = True
-            f = files.children
-            button(f, 'bladeBrowse', 'Choose blade file...', 'Blade file',
-                   'A QBlade blade file (.bld), or a .json exported by QBlade esay / '
-                   'Vindmølle Designer (which also holds the airfoil).')
-            text_box(f, 'bladeFile', 2)
-            button(f, 'airfoilBrowse', 'Choose airfoil file...', 'Airfoil file',
-                   'The airfoil (.afl) the QBlade blade uses. QBlade: Airfoil Design, '
-                   'select the airfoil, Export. Not needed for a .json file.')
-            text_box(f, 'airfoilFile', 2)
-
-            settings = inputs.addGroupCommandInput('settings', 'Settings')
-            settings.isExpanded = True
-            s = settings.children
-            _tip(keep(s.addValueInput('teGap', 'Trailing edge', 'mm',
-                                      adsk.core.ValueInput.createByString('0.5 mm'))),
-                 'Minimum trailing edge thickness',
-                 'The trailing edge is opened to at least this thickness. A sharp edge '
-                 'cannot be lofted or printed; 0.5 mm suits a 0.4 mm nozzle.')
-            _tip(keep(s.addValueInput('tolerance', 'Tolerance', 'mm',
-                                      adsk.core.ValueInput.createByString('0.05 mm'))),
-                 'Station tolerance',
-                 'A station is left out when the blade would move less than this without it. '
-                 '0 keeps every station.')
-            unit = keep(s.addDropDownCommandInput('unit', 'Units',
-                                                  adsk.core.DropDownStyles.TextListDropDownStyle))
-            for label in ('Auto', 'Meter', 'Decimeter', 'Centimeter', 'Millimeter'):
-                unit.listItems.add(label, label == 'Auto')
-            _tip(unit, 'Units in the file',
-                 'Auto: metres for QBlade files, the "units" field for .json files. '
-                 'Choose a unit only if your file uses something else.')
-            _tip(keep(s.addBoolValueInput('startAtZero', 'Root at Z = 0', True, '', True)),
-                 'Start the blade at Z = 0',
-                 'Untick to keep the blade at its real distance from the rotor centre, '
-                 'e.g. to pattern three blades around the Y axis.')
-            _tip(keep(s.addBoolValueInput('centerMass', 'Centre mass on Z', True, '', False)),
-                 'Centre of mass on the Z axis',
-                 'Moves the finished blade so its centre of mass is on the Z axis and the root at Z = 0.')
-            _tip(keep(s.addBoolValueInput('guideRails', 'Edge sketches', True, '', False)),
-                 'Sketch the leading and trailing edge',
-                 'Draws the leading edge (solid) and the trailing edge (dashed) as splines, '
-                 'handy for modelling a tip or a root fitting.')
-
-            build = inputs.addGroupCommandInput('build', 'Print and rotor')
-            build.isExpanded = True
-            b = build.children
-
-            def check(iid, label, tip, long):
-                _tip(keep(b.addBoolValueInput(iid, label, True, '', False)), tip, long)
-
-            def length(parent, iid, label, default, tip, long):
-                _tip(keep(parent.addValueInput(iid, label, 'mm',
-                                               adsk.core.ValueInput.createByString(default))), tip, long)
-
-            check('split', 'Split in two', 'Split the blade for the printer',
-                  'Cuts the blade across and makes holes for dowel pins in both cut faces.')
-            check('foot', 'Foot and hub', 'The standard foot, and the hub it fits',
-                  'Every blade gets the same foot, so blades of any size fit the same hub. The hub is '
-                  'two halves that close round the feet, and a dome that screws on and squeezes them. '
-                  'Print the halves once per number of blades (2 to 5). The dome fits them all.')
-            check('rotor', 'Whole rotor', 'All the blades round the hub',
-                  'Copies the blade round the Y axis, to check that everything fits together. '
-                  'Print one set of blade parts as many times as there are blades.')
-            check('screws', 'Metal screws', 'Clamp the hub with screws instead of the dome',
-                  'Makes holes for one screw between each pair of blades, and no thread or dome.')
-            _tip(keep(b.addIntegerSpinnerCommandInput('blades', 'Blades', 2, MAX_BLADES, 1, 3)),
-                 'Number of blades', 'Read from a .json file; set it yourself for a QBlade file.')
-
-            measures = inputs.addGroupCommandInput('measures', 'Measures')
-            measures.isExpanded = False
-            m = measures.children
-            length(m, 'cutAt', 'Cut at', '0 mm', 'Where the blade is split',
-                   'Distance from the blade root. 0 cuts it in the middle.')
-            length(m, 'pin', 'Pin diameter', '3 mm', 'Diameter of the dowel pins',
-                   'The holes are made 0.2 mm wider.')
-            length(m, 'pinDepth', 'Pin depth', '15 mm', 'Depth of the pin holes in each part',
-                   'The pins must be a little shorter than twice this.')
-            length(m, 'shaft', 'Shaft diameter', '8.4 mm', 'Diameter of the shaft hole in the hub',
-                   'Measure your shaft, and add the play your printer needs (often 0.2 mm).')
-            length(m, 'screw', 'Screw diameter', '4 mm', 'Only with Metal screws ticked',
-                   'One between each pair of blades, with nuts. 4 mm means M4. The holes are 0.4 mm wider.')
-
-            preview = inputs.addGroupCommandInput('preview', 'What will be built')
-            preview.isExpanded = True
-            text_box(preview.children, 'status', 12)
+            status = inputs.addTextBoxCommandInput('status', '', '', 14, True)
+            status.isFullWidth = True
+            _ui['status'] = status
+            choose = inputs.addBoolValueInput('choose', 'Choose another file...', False, '', False)
+            choose.isFullWidth = True
+            choose.tooltip = 'A blade exported by QBlade esay'
             _refresh()
         except Exception:
             ui.messageBox(traceback.format_exc(), 'YBlade v' + VERSION)

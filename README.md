@@ -1,53 +1,33 @@
-# YBlade v4 - import wind turbine blades into Fusion 360
+# YBlade v5 - import wind turbine blades into Fusion 360
 
-A Fusion 360 script that turns a wind turbine blade design into one solid body.
-It reads a [QBlade](https://www.q-blade.org/) blade file with its airfoil, or a
-single combined `.json` file, and lofts a smooth blade through every station.
-It can also make the blade ready to print: split in two, with a foot, a hub and
-the whole rotor put together.
+A Fusion 360 script that builds the wind turbine rotor you designed in QBlade esay /
+Vindmølle Designer: the blade, split for the printer if you like, and the hub it fits.
+Every choice is made there and saved in its `.json` export. Here you only press *Import*.
 
 ![Blade Import Demo](Blade%20importing.gif)
 
-## What's new in v4
+## What's new in v5
 
-Three tick boxes under *Print and rotor*. With none of them ticked, v4 builds
-exactly what v3 did.
+- **One button and a summary.** The settings are gone from Fusion. The newest export from
+  QBlade esay is already chosen when the dialog opens.
+- **The file decides.** Number of blades, hub, split, pins, shaft hole and whole rotor
+  are read from the file.
+- **One hub.** QBlade esay draws the bodies Fusion made, and writes the hub's measures in
+  the file. A file made for another hub is refused.
+- **No metal screws.** The option from v4 is gone; the printed dome holds the hub together.
 
-- **Split in two.** Cuts the blade across, in the middle unless you say
-  otherwise, with holes for dowel pins in both cut faces. The holes are placed
-  as far apart as the blade allows with 1 mm of plastic all round.
-- **Foot and hub.** Every blade gets the same standard foot: a 40 x 30 mm plate
-  on a round neck. The hub is two halves that close round the feet, so a blade can
-  neither be pulled out nor turn. A dome with a printed thread screws on and holds it
-  together: no metal screws. Blades of any size fit the same hub. The idea and
-  the measures come from the club's "Wing Grabber" parts, and the foot fits them. The plate is 4.6 mm thick,
-  0.5 mm more than theirs.
-- **Whole rotor.** Copies the blade round the hub, to check that it all fits.
+A `.json` without choices, and a QBlade `.bld` with its `.afl`, still give the blade alone.
+Need the old settings? YBlade v4 can stay installed next to v5; it is the commit before v5 in this
+repository's history.
 
-Measures that do not fit are refused before anything is built, with a message
-that says what to change.
-
-Built and measured in Fusion in December 2026: 2, 3, 4 and 5 blades, and blades of
-25 and 40 cm. All bodies were solid, no steps failed and no parts overlapped, also with the
-hub tightened. These parts have not been printed yet, so print a foot, a hub and a dome
-first and try the fit. Choosing a file and pressing *Import* in the dialog has only been
-tested outside Fusion.
-
-### Measures
-
-| Measure | Default | Notes |
-|---|---|---|
-| Cut at | 0 | Distance from the blade root. 0 cuts in the middle. |
-| Pin diameter, Pin depth | 3 and 15 mm | The holes are 0.2 mm wider. Cut the pins a little shorter than twice the depth. |
-| Shaft diameter | 8.4 mm | The hole gets exactly this size: add the play your printer needs. |
-| Screw diameter | 4 mm | Only with *Metal screws* ticked. M4 x 45 with nuts, one between each pair of blades. The holes are 0.4 mm wider. |
+An export for 5 blades was built in Fusion in December 2026, from file to rotor: 13 solid bodies,
+no failed steps and no overlaps. The dialog itself has only been tested outside Fusion, and
+nothing has been printed yet, so print a foot, a hub and a dome first and try the fit.
 
 ### One hub for every blade
 
 - The hub is 100 mm across, and the blade begins **60 mm** from the rotor centre.
-  Design blades with that hub radius. A blade designed for a smaller hub is moved
-  outwards, and the dialog says how far. A blade designed for a larger one gets a
-  longer neck.
+  QBlade esay does this for you.
 - Print one hub for each number of blades, 2 to 5. More do not fit round it.
 - The back has a shaft hole, four 5.9 mm holes on a 24 mm circle and a recess of
   32.4 mm for the generator's flange, as on the club's own hub.
@@ -56,9 +36,9 @@ tested outside Fusion.
 - There is a 1.5 mm gap between the halves, and the feet have 0.6 mm of play. The feet
   are therefore squeezed first, and about 0.9 mm of air is left between the halves: the
   whole force of the thread goes to the feet.
-- *Metal screws* makes holes for screws instead of the thread and the dome.
 - The measures are constants at the top of `YBlade.py`. Changing them means that
-  old blades and new hubs no longer fit each other.
+  old blades and new hubs no longer fit each other. QBlade esay needs the same
+  measures (`core/parts.py`) and new drawings (`tools/hub_mesh.py`).
 
 ### Putting it together
 
@@ -125,31 +105,13 @@ You can also copy the folder into Fusion's script folder:
 - **Windows:** `%appdata%\Autodesk\Autodesk Fusion 360\API\Scripts`
 - **macOS:** `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/Scripts`
 
-v4 uses its own command name, so it can sit next to an older YBlade.
+v5 uses its own command name, so it can sit next to an older YBlade.
 
 ## Usage
 
-1. Open or create a design.
-2. Run **YBlade** from Scripts and Add-Ins.
-3. **Choose blade file...** - a QBlade `.bld`, or a `.json` from
-   QBlade esay / Vindmølle Designer.
-4. For a `.bld` only: **Choose airfoil file...** - the `.afl` the blade uses
-   (QBlade: Airfoil Design -> select the airfoil -> Export).
-5. Check *What will be built*, then press **Import**.
-
-The dialog shows the name and folder of each chosen file. Hover over a
-setting for an explanation.
-
-### Settings
-
-| Setting | What it does |
-|---|---|
-| Trailing edge | The trailing edge is opened to at least this thickness. A sharp edge cannot be lofted or printed; 0.5 mm suits a 0.4 mm nozzle. |
-| Tolerance | A station is left out when the blade would move less than this without it. 0 keeps every station. |
-| Units | *Auto* reads metres from QBlade files and the `units` field from `.json` files. Choose a unit only if your file uses something else. |
-| Root at Z = 0 | Moves the blade so its root is at Z = 0. Untick it to keep the blade at its real distance from the rotor centre. |
-| Centre mass on Z | Moves the finished blade so its centre of mass is on the Z axis and the root at Z = 0. |
-| Edge sketches | Draws the leading edge (solid) and the trailing edge (dashed) as splines, handy for modelling a tip or a root fitting. |
+1. In QBlade esay: make your choices, and press **Eksportér til Fusion**.
+2. In Fusion: open or create a design, and run **YBlade** from Scripts and Add-Ins.
+3. Check the summary, and press **Import**. *Choose another file...* picks an older export.
 
 ### Result and orientation
 
@@ -161,10 +123,8 @@ plane per station (hidden) - all in one timeline group.
 - The rotor axis is parallel to **Y**; the wind comes from the **-Y** side.
   The flatter (pressure) side of the blade faces the wind.
 
-To build a rotor by hand, untick *Root at Z = 0* so the blade keeps its real
-radius, then make a circular pattern of the body around the Y axis (3 copies
-for a 3-bladed rotor). Never mirror a blade - that turns the airfoil upside
-down.
+With a hub or a whole rotor the blade keeps its real distance from the centre. Otherwise its
+root is at Z = 0.
 
 ## The combined .json format
 
@@ -187,8 +147,10 @@ script.
 
 | Field | Meaning |
 |---|---|
-| `meta.num_blades` | Optional: number of blades, used for the hub and the rotor. |
+| `meta.num_blades` | Number of blades. Needed for the hub and the rotor. |
 | `meta.units` | `Meter`, `Decimeter`, `Centimeter` or `Millimeter` (default `Meter`). Applies to `pos` and `chord`. |
+| `build` | Optional: `version` 1, `hub`, `split` and `rotor` (true or false), `cut_at` (from the root, 0 is the middle), `pin`, `pin_depth` and `shaft` (in `meta.units`). |
+| `hub` | The hub's measures in mm. Needed when `build.hub` is true, and must match `hub_measures()`. |
 | `airfoil.coordinates` | The section outline for chord 1, Selig order: trailing edge -> top -> nose -> bottom -> trailing edge. |
 | `blade[].pos` | Distance from the rotor centre. |
 | `blade[].chord` | Chord length. |
@@ -203,8 +165,8 @@ An example is in `bladeExample/Combined json/`.
 
 ## Troubleshooting
 
-**"Fusion could not loft through the stations".** Try a larger *Trailing
-edge* (e.g. 0.8 mm) or a larger *Tolerance*. Very thin, very
+**"Fusion could not loft through the stations".** Try a thicker trailing edge
+(`TE_GAP` in `YBlade.py`). Very thin, very
 twisted sections near the tip are the usual cause.
 
 **"gave 0 closed regions" / "fewer than five distinct points".** The airfoil
@@ -212,7 +174,7 @@ file is not a single outline. Open it in a text editor: it should be one list of
 x y pairs, or Lednicer format with the point counts on the second line.
 
 **The blade starts later than in QBlade.** Circular root sections are left out
-on purpose - model the root fitting yourself. The status box says how many were
+on purpose - model the root fitting yourself. The summary says how many were
 skipped.
 
 **The blade looks thicker or thinner than expected.** In QBlade files every
@@ -225,7 +187,7 @@ use the combined `.json` format with `points` per station.
   airfoil files, so YBlade cannot look the airfoils up. Every station gets the
   shape from the `.afl` you choose.
 - **Offsets are ignored.** QBlade's OFFSET_X / OFFSET_Y (sweep and prebend) are
-  not applied; every section is stacked on its pitch axis. The status box warns
+  not applied; every section is stacked on its pitch axis. The summary warns
   when a file has offsets.
 - **Circular root sections are skipped**, see above.
 
@@ -243,6 +205,8 @@ left-out station lies further than the tolerance from the blade.
 
 ## Changelog
 
+- **5.0.0 (2026-12)** - All choices come from the file; one-button dialog; the hub is checked
+  against the file; no metal screws.
 - **4.0.0 (2026-12)** - Optional split with pin holes, foot and hub, and whole
   rotor.
 - **3.0.0 (2026-11)** - Loft through all stations instead of a guided sweep;
@@ -257,7 +221,7 @@ left-out station lies further than the tolerance from the blade.
 ## Credits
 
 Original script by Jan Mrázek ([yaqwsx](https://github.com/yaqwsx)), 2019-2021.
-QBlade CE 2.x support, v2, v3 and v4 by sophusand and
+QBlade CE 2.x support, v2 to v5 by sophusand and
 [Fysik Klubben](https://www.instagram.com/fysik_klubben/).
 
 MIT licence - see `LICENSE`.

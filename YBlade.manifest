@@ -3,9 +3,9 @@
 	"type": "script",
 	"author": "Jan Mrázek, updated by sophusand / Fysik Klubben",
 	"description": {
-		"": "YBlade v4: import a wind turbine blade (QBlade .bld + .afl, or one combined .json) into Fusion 360 with optional split for printing, foot, hub and whole rotor."
+		"": "YBlade v5: build the blade, hub and rotor chosen in QBlade esay / Vindmølle Designer."
 	},
-	"version": "4.0.0",
+	"version": "5.0.0",
 	"supportedOS": "windows|mac",
 	"editEnabled": true
 }

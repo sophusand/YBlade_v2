@@ -1,5 +1,5 @@
 """
-Tests for YBlade v4 that run without Fusion 360:
+Tests for YBlade v5 that run without Fusion 360:
 
     python3 -m unittest discover -s tests -v
 
@@ -324,16 +324,6 @@ class FusionBuild(unittest.TestCase):
         self.build(yb.load_blade(BLD_0012, AFL_0012))
         self.assertTrue(mine.isLightBulbOn)
 
-    def test_guide_rails_and_centre_of_mass(self):
-        plan, body, summary = self.build(yb.load_blade(BLD_4812, AFL_4812_LR),
-                                         guide_rails=True, center_mass=True)
-        comp = self.design.rootComponent
-        guide = comp.sketches[-1]
-        self.assertEqual(len(guide.splines), 2)
-        self.assertTrue(guide.splines[1].isConstruction)
-        self.assertEqual(len(comp.features.moveFeatures.made), 1)
-        self.assertTrue(summary)
-
     def test_direct_design_has_no_timeline_group(self):
         self.design = adsk.fusion.Design(adsk.fusion.DesignTypes.DirectDesignType)
         self.app.activeProduct = self.design
@@ -360,7 +350,7 @@ class FusionBuild(unittest.TestCase):
 
 
 OPTIONS = {'split': False, 'foot': False, 'rotor': False, 'cut_at': 0.0, 'pin': 0.3, 'pin_depth': 1.5,
-           'shaft': 0.84, 'screws': False, 'screw': 0.4}
+           'shaft': 0.84}
 
 
 def club_blade(hub=0.06):
@@ -521,20 +511,10 @@ class PrintedParts(unittest.TestCase):
             self.assertTrue(dome.has(*yb._round_y(0, front - 0.1, 4.6, a)))
             self.assertTrue(dome.has(*yb._round_y(0, front - 0.1, 4.95, a + math.pi / yb.GRIPS)))
 
-    def test_screws_and_shaft(self):
+    def test_shaft_and_bolts(self):
         for blades in (2, 3, 4, 5):
-            _, p, bodies = self.build(blades, foot=True, screws=True)
-            self.assertEqual(len(bodies), 3)                    # no dome
+            _, p, bodies = self.build(blades, foot=True)
             back, front = self.named(bodies, 'Hub back'), self.named(bodies, 'Hub front')
-            r0 = p.foot.screw_hole / 2
-            for k in range(blades):
-                a = math.pi * (2 * k + 1) / blades
-                for half, y in ((back, 1.9), (back, 0.1), (front, -0.1), (front, -1.85)):
-                    self.assertFalse(half.has(*yb._round_y(0, y, 4.3, a)))
-                    for j in range(12):
-                        t = 2 * math.pi * j / 12
-                        at = ((r0 + 0.15) * math.cos(t), y, 4.3 + (r0 + 0.15) * math.sin(t))
-                        self.assertTrue(half.has(*yb._round_y(*at, a)))
             for y in (1.85, 0.0, -1.85):
                 self.assertFalse(back.has(0, y, 0))
                 self.assertFalse(back.has(1.2, y, 0) or back.has(0, y, -1.2))
@@ -543,7 +523,7 @@ class PrintedParts(unittest.TestCase):
             self.assertFalse(front.has(1.95, -1, 0))
 
     def test_what_the_hub_cannot_take_is_refused(self):
-        for options in ({'blades': 6}, {'screws': True, 'screw': 0.9}, {'shaft': 2.0}, {'hub': 0.05}):
+        for options in ({'blades': 6}, {'shaft': 2.0}, {'hub': 0.05}):
             with self.assertRaises(ValueError):
                 self.build(foot=True, **options)
 
@@ -576,8 +556,50 @@ class PrintedParts(unittest.TestCase):
             self.assertEqual(sum(b.has(*yb._round_y(0, 0, 3.7, 2 * math.pi * k / 3)) for b in bodies), 1)
 
 
+def choices(**kw):
+    return dict({'version': 1, 'hub': True, 'split': True, 'rotor': True, 'cut_at': 0.0, 'pin': 0.003,
+                 'pin_depth': 0.015, 'shaft': 0.0084}, **kw)
+
+
+def exported(build=None, hub=None, blades=3, root=0.06):
+    """What QBlade esay writes, for a 40 cm blade."""
+    rows = [{'pos': root + 0.4 * i / 24, 'chord': 0.087 - 0.042 * i / 24, 'twist': 38 * (1 - i / 24) ** 2 + 3,
+             'points': naca4(0.04, 0.4, 0.18 - 0.08 * min(i / 12, 1))} for i in range(25)]
+    data = {'meta': {'name': 'club', 'num_blades': blades, 'units': 'Meter'}, 'blade': rows}
+    if build is not None:
+        data['build'] = build
+        data['hub'] = yb.hub_measures() if hub is None else hub
+    return data
+
+
+class TheFileDecides(unittest.TestCase):
+    def test_choices_come_from_the_file(self):
+        b = yb.parse_json(exported(choices(cut_at=0.12, rotor=False), blades=4))
+        self.assertEqual(b.blades, 4)
+        self.assertEqual((b.build['foot'], b.build['split'], b.build['rotor']), (True, True, False))
+        for key, cm in (('cut_at', 12.0), ('pin', 0.3), ('pin_depth', 1.5), ('shaft', 0.84)):
+            self.assertAlmostEqual(b.build[key], cm)
+
+    def test_a_file_without_choices_is_just_a_blade(self):
+        self.assertIsNone(yb.parse_json(exported()).build)
+
+    def test_another_hub_is_refused(self):
+        for hub in ({}, 'x', dict(yb.hub_measures(), pocket_width=39.0), dict(yb.hub_measures(), thread='M30x2')):
+            with self.assertRaisesRegex(ValueError, 'hub'):
+                yb.parse_json(exported(choices(), hub))
+        yb.parse_json(exported(choices(hub=False), {}))      # not used, so not checked
+
+    def test_bad_choices_are_refused(self):
+        for bad in ({'version': 2}, {'split': 1}, {'hub': None}, {'pin': '3 mm'}, {'shaft': -1}, {'cut_at': None},
+                    {'pin': float('nan')}, {'pin': True}):
+            with self.assertRaises(ValueError, msg=bad):
+                yb.parse_json(exported(choices(**bad)))
+        with self.assertRaisesRegex(ValueError, 'how many blades'):
+            yb.parse_json(exported(choices(), blades=None))
+
+
 class CommandFlow(unittest.TestCase):
-    """The dialog, end to end: run, choose files, Import, close."""
+    """The dialog, end to end: run, look, Import, close."""
 
     def setUp(self):
         adsk.core.Application._app = None
@@ -586,6 +608,19 @@ class CommandFlow(unittest.TestCase):
         self.ui = self.app.userInterface
         self.design = adsk.fusion.Design()
         self.app.activeProduct = self.design
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = tmp.name
+        patch = mock.patch.object(yb, 'EXPORTS', self.folder)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def write(self, name, data, age=0):
+        path = os.path.join(self.folder, name)
+        with open(path, 'w') as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+        os.utime(path, (1e9 - age, 1e9 - age))
+        return path
 
     def open_dialog(self):
         yb.run(None)
@@ -597,11 +632,11 @@ class CommandFlow(unittest.TestCase):
         self.assertEqual(self.ui.messages, [])
         return cmd
 
-    def click(self, cmd, iid):
-        inp = cmd.commandInputs.itemById(iid)
+    def choose(self, cmd, *files):
+        self.ui.next_files = list(files)
+        inp = cmd.commandInputs.itemById('choose')
         inp.value = True
         for h in cmd.inputChanged:
-            # Fusion hands over the collection the input sits in -- a group's children
             h.notify(args(input=inp, inputs=FakeInputs()))
         self.assertFalse(inp.value)
 
@@ -611,172 +646,89 @@ class CommandFlow(unittest.TestCase):
             h.notify(a)
         return a.areInputsValid
 
-    def text(self, cmd, iid):
-        return cmd.commandInputs.itemById(iid).formattedText
+    def status(self, cmd):
+        return cmd.commandInputs.itemById('status').formattedText
 
-    def test_layout(self):
-        cmd = self.open_dialog()
-        self.assertEqual(cmd.okButtonText, 'Import')
-        self.assertEqual(cmd.size, yb.DIALOG_SIZE)
-        items = cmd.commandInputs.items
-        for iid in ('files', 'settings', 'build', 'preview'):
-            self.assertTrue(items[iid].isExpanded)
-        # labels short enough for Fusion's label column; the rest is in tooltips
-        for item in items.values():
-            if item.name and not item.isFullWidth and item.id not in ('files', 'settings', 'build', 'measures', 'preview'):
-                self.assertLessEqual(len(item.name), 18, item.name)
-                self.assertTrue(item.tooltip, item.id)
-        for iid in ('bladeFile', 'airfoilFile', 'status', 'bladeBrowse', 'airfoilBrowse'):
-            self.assertTrue(items[iid].isFullWidth, iid)
-        self.assertIn('Choose a blade file', self.text(cmd, 'status'))
-
-    def test_qblade_pair(self):
-        cmd = self.open_dialog()
-        self.assertFalse(self.valid(cmd))
-        self.ui.next_files = [BLD_4812, AFL_4812]
-        self.click(cmd, 'bladeBrowse')
-        self.assertIn('<b>4812_TSR5_-_3.bld</b>', self.text(cmd, 'bladeFile'))
-        self.assertIn('in folder 4812_TSR5', self.text(cmd, 'bladeFile'))
-        self.assertIn('airfoil', self.text(cmd, 'status'))
-        self.assertFalse(self.valid(cmd))
-        self.click(cmd, 'airfoilBrowse')
-        self.assertIn('NACA 4812.afl', self.text(cmd, 'airfoilFile'))
-        status = self.text(cmd, 'status')
-        self.assertTrue(status.startswith('<b>Ready to import'), status)
-        self.assertIn('&bull;', status)
-        self.assertTrue(self.valid(cmd))
-
+    def press_import(self, cmd):
         for h in cmd.execute:
             h.notify(args(command=cmd))
-        title, text = self.ui.messages[-1]
-        self.assertIn('created', text, text)
-        self.assertEqual(len(self.design.rootComponent.bodies), 1)
+        return self.ui.messages[-1][1]
 
+    def test_only_a_button_and_a_summary(self):
+        cmd = self.open_dialog()
+        self.assertEqual(cmd.okButtonText, 'Import')
+        self.assertEqual(sorted(cmd.commandInputs.items), ['choose', 'status'])
+        self.assertIn('Choose a file', self.status(cmd))
+        self.assertFalse(self.valid(cmd))
+
+    def test_newest_export_is_ready_to_import(self):
+        self.write('old.json', exported(), age=100)
+        self.write('new.json', exported(choices(), blades=4))
+        self.write('notes.txt', 'x', age=-100)
+        cmd = self.open_dialog()
+        self.assertIn('<b>new.json</b>', self.status(cmd))
+        self.assertIn('4 blades', self.status(cmd))
+        self.assertTrue(self.valid(cmd))
+        text = self.press_import(cmd)
+        self.assertIn('created', text, text)
+        names = [b.name for b in self.design.rootComponent.bodies]
+        self.assertEqual(len(names), 3 + 4 * 2)          # the hub's three parts, four split blades
+        self.assertIn('Hub dome', names)
         for h in cmd.destroy:
             h.notify(args(command=cmd))
         self.assertTrue(adsk.terminated)
         yb.stop(None)
         self.assertIsNone(self.ui.commandDefinitions.itemById(yb.CMD_ID))
 
-    def test_json_needs_no_airfoil(self):
+    def test_choosing_another_file(self):
+        self.write('new.json', exported(choices()))
+        other = self.write('other.json', exported(choices(hub=False, split=False, rotor=False), {}), age=9)
         cmd = self.open_dialog()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        self.assertFalse(cmd.commandInputs.itemById('airfoilBrowse').isVisible)
-        self.assertFalse(cmd.commandInputs.itemById('airfoilFile').isVisible)
-        self.assertTrue(self.valid(cmd))
-        for h in cmd.execute:
-            h.notify(args(command=cmd))
-        self.assertIn('created', self.ui.messages[-1][1])
+        self.choose(cmd, other)
+        self.assertIn('other.json', self.status(cmd))
+        self.choose(cmd)                                 # Cancel keeps it
+        self.assertIn('other.json', self.status(cmd))
+        self.assertIn('created', self.press_import(cmd))
+        self.assertEqual(len(self.design.rootComponent.bodies), 1)
+
+    def test_old_export_gives_the_blade_and_says_why(self):
+        self.write('old.json', exported())
+        cmd = self.open_dialog()
+        self.assertIn('export again', self.status(cmd))
+        self.assertIn('created', self.press_import(cmd))
+        self.assertEqual(len(self.design.rootComponent.bodies), 1)
+
+    def test_qblade_file_asks_for_its_airfoil(self):
+        cmd = self.open_dialog()
+        self.choose(cmd, BLD_4812)                       # no airfoil chosen: nothing changes
+        self.assertFalse(self.valid(cmd))
+        self.choose(cmd, BLD_4812, AFL_4812)
+        self.assertIn('4812_TSR5_-_3.bld', self.status(cmd))
+        self.assertIn('created', self.press_import(cmd))
+        self.assertEqual(len(self.design.rootComponent.bodies), 1)
+
+    def test_problems_are_reported_and_nothing_is_built(self):
+        for data, words in (('{"blade": []}', 'two stations'), ('{', 'not valid JSON'),
+                            (exported(choices(pin=0.015)), 'too thick'),
+                            (exported(choices(), root=0.05), '60 mm'), (exported(choices(), blades=7), '7')):
+            self.write('bad.json', data)
+            cmd = self.open_dialog()
+            self.assertIn('Problem', self.status(cmd))
+            self.assertIn(words, self.status(cmd))
+            self.assertIn('Import failed', self.press_import(cmd))
+            self.assertEqual(self.design.rootComponent.bodies, [])
+            self.ui.messages.clear()
+            self.ui.commandDefinitions.executed.clear()
 
     def test_file_names_are_escaped(self):
-        self.assertNotIn('<script>', yb._file_html('/tmp/<script>.json', ''))
-
-    def test_bad_file_reports_instead_of_crashing(self):
-        cmd = self.open_dialog()
-        with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as f:
-            f.write('{"blade": []}')
-        try:
-            self.ui.next_files = [f.name]
-            self.click(cmd, 'bladeBrowse')
-            self.assertIn('Problem', self.text(cmd, 'status'))
-            for h in cmd.execute:
-                h.notify(args(command=cmd))
-            self.assertIn('Import failed', self.ui.messages[-1][1])
-        finally:
-            os.remove(f.name)
-
-    def test_changing_a_setting_updates_the_preview(self):
-        cmd = self.open_dialog()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        before = self.text(cmd, 'status')
-        tol = cmd.commandInputs.itemById('tolerance')
-        tol.value = 0.0
-        for h in cmd.inputChanged:
-            h.notify(args(input=tol, inputs=FakeInputs()))
-        self.assertNotEqual(before, self.text(cmd, 'status'))
-        self.assertIn('18 of 18 stations', self.text(cmd, 'status'))
-
-    def tick(self, cmd, **values):
-        for iid, value in values.items():
-            inp = cmd.commandInputs.itemById(iid)
-            inp.value = value
-            for h in cmd.inputChanged:
-                h.notify(args(input=inp, inputs=FakeInputs()))
-
-    def test_whole_rotor_from_the_dialog(self):
-        cmd = self.open_dialog()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        self.tick(cmd, split=True, foot=True, rotor=True, pin=0.2)
-        status = self.text(cmd, 'status')
-        self.assertTrue(status.startswith('<b>Ready'), status)
-        self.assertNotIn('further out', status)         # this blade begins at 92 mm
-        for h in cmd.execute:
-            h.notify(args(command=cmd))
-        self.assertIn('created', self.ui.messages[-1][1], self.ui.messages[-1][1])
-        self.assertEqual(len(self.design.rootComponent.bodies), 9)       # 2 hub halves, a dome and 3 x 2
-
-    def test_a_blade_designed_for_a_smaller_hub_is_moved_out(self):
-        with open(JSON_EXAMPLE) as f:
-            data = json.load(f)
-        first = data['blade'][0]['pos']
-        for row in data['blade']:
-            row['pos'] = row['pos'] - first + 0.05
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, 'fifty.json')
-            with open(path, 'w') as f:
-                json.dump(data, f)
-            cmd = self.open_dialog()
-            self.ui.next_files = [path]
-            self.click(cmd, 'bladeBrowse')
-            self.tick(cmd, foot=True)
-            self.assertIn('10 mm further out', self.text(cmd, 'status'))
-            for h in cmd.execute:
-                h.notify(args(command=cmd))
-            self.assertIn('created', self.ui.messages[-1][1], self.ui.messages[-1][1])
-
-    def test_a_measure_that_does_not_fit_builds_nothing(self):
-        cmd = self.open_dialog()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        self.tick(cmd, split=True, pin=1.5)
-        self.assertIn('too thick', self.text(cmd, 'status'))
-        for h in cmd.execute:
-            h.notify(args(command=cmd))
-        self.assertIn('Import failed', self.ui.messages[-1][1])
-        self.assertEqual(self.design.rootComponent.bodies, [])
-
-    def test_blade_count_comes_from_the_file(self):
-        with open(JSON_EXAMPLE) as f:
-            data = json.load(f)
-        data['meta'] = dict(data.get('meta') or {}, num_blades=5)
-        with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, 'five.json')
-            with open(path, 'w') as f:
-                json.dump(data, f)
-            cmd = self.open_dialog()
-            self.ui.next_files = [path]
-            self.click(cmd, 'bladeBrowse')
-            self.assertEqual(cmd.commandInputs.itemById('blades').value, 5)
-
-    def test_cancelled_file_dialog_keeps_the_old_file(self):
-        cmd = self.open_dialog()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        self.ui.next_files = []          # the user presses Cancel
-        self.click(cmd, 'bladeBrowse')
-        self.assertIn('NACA4812_TSR5.json', self.text(cmd, 'bladeFile'))
+        self.write('<i>.json', exported(choices()))
+        self.assertNotIn('<i>', self.status(self.open_dialog()))
 
     def test_no_design_open(self):
+        self.write('a.json', exported(choices()))
         cmd = self.open_dialog()
         self.app.activeProduct = object()
-        self.ui.next_files = [JSON_EXAMPLE]
-        self.click(cmd, 'bladeBrowse')
-        for h in cmd.execute:
-            h.notify(args(command=cmd))
-        self.assertIn('Open a design', self.ui.messages[-1][1])
+        self.assertIn('Open a design', self.press_import(cmd))
 
     def test_running_twice_does_not_duplicate_the_command(self):
         yb.run(None)
